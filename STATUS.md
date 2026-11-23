@@ -1,6 +1,62 @@
 # DataGeo PR — Status de Implementação (ex-c2-parana)
 
-**Última atualização:** 2026-08-25
+**Última atualização:** 2026-10-28
+
+> **2026-10-28 — IRTC v1.1: correções de leitura (mesma fórmula e pesos).**
+> A reavaliação do IRTC encontrou erros de dado que distorciam o índice:
+>
+> - **Dengue:** 27 dos 50 códigos IBGE do TIER1 (run rápido de quarta e
+>   sexta) apontavam para outro município (Colombo → Cianorte, Marechal
+>   Cândido Rondon → Morretes…) e 3 nem existiam. Corrigidos em
+>   `etl-saude` e `etl_saude.py`.
+> - **Clima:** Apucarana gravava com código inexistente e Campo Mourão com o
+>   de Cândido de Abreu (`etl-clima`, `etl_clima.py`); mesmos códigos errados
+>   nos fallbacks do `etl-agro` (mais Paranavaí e Assis Chateaubriand).
+> - **Focos (FIRMS):** bbox começava em −54 (11 municípios do extremo Oeste
+>   fora) e o município era o do centróide mais próximo até 80 km (≈28% da
+>   área do PR caía no vizinho; focos de SP/SC/MS entravam no PR). Agora é
+>   ponto-no-polígono (`_shared/pr_geo.ts` + `pr_geometria.ts`, gerado por
+>   `scripts/gen_pr_geometria.py`; espelho `scripts/pr_geo.py`), com
+>   `ibge_code` gravado, foco fora do PR descartado e reclassificação dos
+>   focos antigos a cada run. Tolerância de 0,5 km só na divisa estadual (as
+>   divisas internas da malha não têm fresta); empate fica com o menor
+>   código IBGE nos dois runtimes. Falha do FIRMS deixa o run `partial` em
+>   vez de parecer “zero focos”. `_shared/pr_centroids.ts` removido.
+> - **ANA:** o ETL pegava o último bloco do XML, não a leitura mais recente;
+>   agora vale o bloco de maior DataHora com nível numérico (`ana.ts`). Falha
+>   virava registro `normal` com `observed_at = agora` e contava como dado
+>   no hidro; agora a estação sem leitura válida não é gravada, e a data da
+>   ANA ganha o fuso de Brasília.
+> - **Leitura velha (`_shared/frescor.ts` + `scripts/frescor.py`):** rio só
+>   com nível de até 12 h no IRTC, nas regras de alerta `hidro`, nas
+>   correlações e no relatório situacional (estação parada conta como
+>   `sem_leitura`); qualidade do ar de até 36 h no IRTC.
+> - **IRTC (`etl-irtc` v1.1 + `etl_irtc.py`):** focos por `ibge_code` com
+>   paginação (o teto de 1000 linhas truncava a contagem); dengue só com
+>   semana de até 28 dias; clima de até 36 h; classe pelo corte
+>   “>= limite”; `has_*` por domínio e `versao_metodo` gravados (migration
+>   **058**). Regras puras em `etl-irtc/calc.ts`. O Python arredonda e soma
+>   como o Deno (40,625 → 40,63 nos dois). `public-api` `/v1/irtc` com
+>   colunas congeladas.
+> - **Corte 75 em todo lugar:** cor e rótulo do mapa e anel do painel COP
+>   passaram de “<= 75 = alto” para “< 75”; a 058 muda a regra
+>   “IRTC Crítico” de `> 75` para `>= 75`.
+> - **Testes Deno** (`npx deno test --allow-read supabase/functions/`):
+>   listas IBGE de todos os ETLs conferidas contra `pr_municipios`,
+>   ponto-no-polígono (divisa, vizinhos, empates), parser da ANA e regras
+>   do IRTC; passo novo no `ci.yml`.
+> - **ORDEM DE DEPLOY:** `supabase db push` (058) → `supabase functions
+>   deploy` de `etl-ambiente`, `etl-irtc`, `etl-saude`, `etl-clima`,
+>   `etl-agro`, `public-api`, `etl-alerts`, `etl-correlations` e
+>   `etl-situational`, na mesma janela, logo depois de um run das :30 do
+>   `etl-irtc`. Os workflows Python das Fases 2-4 seguem com `schedule`
+>   (cutover pendente) e rodam o código novo assim que o merge cai na
+>   `main`; até o deploy das funções, pg_cron e Actions gravam versões
+>   diferentes do IRTC na mesma tabela (vence o último run). O
+>   `etl_irtc.py` regrava sem as colunas da 058 se ela ainda não estiver
+>   aplicada.
+
+**Última atualização anterior:** 2026-08-25
 
 > **2026-08-25 — Migração dos ETLs para Supabase: Fases 2 a 5 implementadas.**
 > Todo o restante do plano (`docs/PLANO_MIGRACAO_SUPABASE.md`) foi executado
