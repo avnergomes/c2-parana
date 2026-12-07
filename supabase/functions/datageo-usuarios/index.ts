@@ -153,6 +153,8 @@ serve(async (req) => {
       if (body.acao === 'bloquear' || body.acao === 'desbloquear') {
         if (alvo.id === quem.id) return resp(400, { error: 'Você não pode bloquear a própria conta' })
         if (alvo.app_metadata?.datageo_admin === true) return resp(403, { error: 'Administrador não pode ser bloqueado' })
+        // O ban vale para a conta inteira (c2 incluso): so contas do DataGeo (com a chave datageo).
+        if (!Object.hasOwn(alvo.app_metadata ?? {}, 'datageo')) return resp(403, { error: 'Conta não é do DataGeo' })
         const ate = (alvo as User & { banned_until?: string }).banned_until
         const bloqueado = Boolean(ate) && Date.parse(ate!) > Date.now()
         if (body.acao === 'desbloquear') {
