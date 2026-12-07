@@ -11,6 +11,9 @@
 //   { acao: 'revogar', matricula }        -> tira app_metadata.datageo (matricula ou e-mail);
 //                                            o JWT ja emitido vale ate expirar (<= 1 h)
 //   { acao: 'reativar', matricula }       -> religa app_metadata.datageo (senha intacta)
+//   { acao: 'bloquear', matricula, horas } -> ban temporario no Auth (1 a 720 h): login e renovacao do
+//                                            token recusados ate expirar (vale tambem no c2); migration 059
+//   { acao: 'desbloquear', matricula }    -> tira o ban antes do prazo
 //   { acao: 'externo', matricula, externo } -> marca/desmarca app_metadata.datageo_externo
 //                                            (externo nao le o bucket datageo-privado, migration 051)
 //   { acao: 'solicitacoes', status? }     -> pedidos de usuarios externos (botao "Solicitar acesso", migration 052)
@@ -116,7 +119,7 @@ serve(async (req) => {
   if (!quem) return resp(401, { error: 'Sessão inválida' })
   if (quem.app_metadata?.datageo_admin !== true) return resp(403, { error: 'Sem permissão de administrador' })
 
-  let body: { acao?: string; matricula?: string; nome?: string; externo?: boolean; id?: number; status?: string }
+  let body: { acao?: string; matricula?: string; nome?: string; externo?: boolean; id?: number; status?: string; horas?: number }
   try { body = await req.json() } catch { return resp(400, { error: 'JSON inválido' }) }
 
   if (body.acao === 'solicitacoes') {
@@ -138,7 +141,7 @@ serve(async (req) => {
   const matricula = String(body.matricula ?? '').trim()
 
   try {
-    if (body.acao === 'revogar' || body.acao === 'reativar' || body.acao === 'externo') {
+    if (['revogar', 'reativar', 'externo', 'bloquear', 'desbloquear'].includes(String(body.acao))) {
       // Usuarios do c2 entram por e-mail; os do SISATER, pela matricula.
       const email = matricula.includes('@') ? matricula.toLowerCase() : emailDe(matricula)
       const valido = matricula.includes('@') ? /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) : /^\d{3,10}$/.test(matricula)
@@ -147,6 +150,27 @@ serve(async (req) => {
       }
       const alvo = await acharPorEmail(admin, email)
       if (!alvo) return resp(404, { error: 'Usuário não encontrado' })
+      if (body.acao === 'bloquear' || body.acao === 'desbloquear') {
+        if (alvo.id === quem.id) return resp(400, { error: 'Você não pode bloquear a própria conta' })
+        if (alvo.app_metadata?.datageo_admin === true) return resp(403, { error: 'Administrador não pode ser bloqueado' })
+        const ate = (alvo as User & { banned_until?: string }).banned_until
+        const bloqueado = Boolean(ate) && Date.parse(ate!) > Date.now()
+        if (body.acao === 'desbloquear') {
+          if (!bloqueado) return resp(409, { error: 'Usuário não está bloqueado' })
+          const { error } = await admin.auth.admin.updateUserById(alvo.id, { ban_duration: 'none' })
+          if (error) throw error
+          console.log(`[datageo-usuarios] ${quem.id} desbloqueou ${email}`)
+          return resp(200, { ok: true, nome: alvo.user_metadata?.nome ?? null })
+        }
+        const horas = Number(body.horas)
+        if (!Number.isInteger(horas) || horas < 1 || horas > 720) return resp(400, { error: 'Bloqueio de 1 a 720 horas' })
+        const { data, error } = await admin.auth.admin.updateUserById(alvo.id, { ban_duration: `${horas}h` })
+        if (error) throw error
+        const novoAte = (data.user as User & { banned_until?: string }).banned_until
+          ?? new Date(Date.now() + horas * 3600e3).toISOString()
+        console.log(`[datageo-usuarios] ${quem.id} bloqueou ${email} por ${horas} h`)
+        return resp(200, { ok: true, nome: alvo.user_metadata?.nome ?? null, bloqueado_ate: novoAte })
+      }
       if (body.acao === 'externo') {
         if (typeof body.externo !== 'boolean') return resp(400, { error: 'Informe externo: true ou false' })
         if (alvo.id === quem.id) return resp(400, { error: 'Você não pode mudar o próprio perfil' })
